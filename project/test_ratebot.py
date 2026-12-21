@@ -137,21 +137,46 @@ class RateBotTests(unittest.TestCase):
     @patch("exchange_rate.requests.get")
     def test_get_rate_uses_apilayer_parameters_and_authentication(self, get):
         get.return_value.json.return_value = {
-            "success": True, "rates": {"GEL": 2.6785}
+            "success": True, "base": "EUR", "rates": {"USD": 1.2, "GEL": 3.2142}
         }
         self.assertEqual(self.bot.get_rate(), Decimal("2.679"))
         get.assert_called_once_with(
             "https://api.apilayer.com/exchangerates_data/latest",
-            params={"base": "USD", "symbols": "GEL"},
+            params={"symbols": "USD,GEL"},
             headers={"apikey": "test-api-key"},
             timeout=10,
         )
         get.return_value.raise_for_status.assert_called_once()
 
     @patch("exchange_rate.requests.get")
+    def test_get_rate_supports_provider_base_equal_to_source_or_target(self, get):
+        for payload in (
+            {"success": True, "base": "USD", "rates": {"GEL": "2.7"}},
+            {"success": True, "base": "GEL", "rates": {"USD": "0.37037037037037037"}},
+        ):
+            with self.subTest(payload=payload):
+                get.return_value.json.return_value = payload
+                self.assertEqual(self.bot.get_rate(), Decimal("2.700"))
+
+    @patch("exchange_rate.requests.get")
+    def test_get_rate_rejects_invalid_cross_rate_inputs(self, get):
+        for rates in ({"GEL": "2.7"}, {"USD": "0", "GEL": "2.7"},
+                      {"USD": "NaN", "GEL": "2.7"}, {"USD": "invalid", "GEL": "2.7"},
+                      {"USD": "1", "GEL": "-2.7"}, {"USD": "1", "GEL": "Infinity"}):
+            with self.subTest(rates=rates):
+                get.return_value.json.return_value = {"success": True, "base": "EUR", "rates": rates}
+                self.assertIsNone(self.bot.get_rate())
+
+    @patch("exchange_rate.requests.get")
     def test_get_rate_rejects_http_error(self, get):
-        get.return_value.raise_for_status.side_effect = requests.HTTPError("HTTP 429")
-        self.assertIsNone(self.bot.get_rate())
+        response = requests.Response()
+        response.status_code = 429
+        response._content = b'{"error":{"code":104,"message":"secret-placeholder"}}'
+        get.return_value.raise_for_status.side_effect = requests.HTTPError("HTTP 429", response=response)
+        with self.assertLogs("exchange_rate", level="ERROR") as logs:
+            self.assertIsNone(self.bot.get_rate())
+        self.assertIn("HTTP 429, API code: 104", logs.output[0])
+        self.assertNotIn("secret-placeholder", logs.output[0])
 
     @patch("exchange_rate.requests.get")
     def test_get_rate_handles_timeout(self, get):
@@ -174,7 +199,7 @@ class RateBotTests(unittest.TestCase):
     def test_get_rate_rejects_missing_or_invalid_currency(self, get):
         for rates in ({}, {"EUR": 1.0}, {"GEL": "NaN"}, {"GEL": 0}):
             with self.subTest(rates=rates):
-                get.return_value.json.return_value = {"success": True, "rates": rates}
+                get.return_value.json.return_value = {"success": True, "base": "USD", "rates": rates}
                 self.assertIsNone(self.bot.get_rate())
 
     @patch("exchange_rate.requests.post")

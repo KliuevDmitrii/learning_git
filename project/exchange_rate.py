@@ -40,12 +40,12 @@ class RateBot:
 
     def get_rate(self):
         try:
+            source = self.config.get_base_currency()
+            target = self.config.get_target_currency()
+            # Use the provider's default base; free plans may restrict custom bases.
             response = requests.get(
                 self.config.get_exchange_url(),
-                params={
-                    "base": self.config.get_base_currency(),
-                    "symbols": self.config.get_target_currency(),
-                },
+                params={"symbols": ",".join(dict.fromkeys((source, target)))},
                 headers={"apikey": self.dp.get_api_key()},
                 timeout=10,
             )
@@ -53,15 +53,35 @@ class RateBot:
             data = response.json()
             if not isinstance(data, dict) or data.get("success") is False:
                 raise ValueError("API отклонил запрос")
-            if data.get("base", self.config.get_base_currency()) != self.config.get_base_currency():
-                raise ValueError("API вернул другую базовую валюту")
-            return round_rate(data["rates"][self.config.get_target_currency()])
+            provider_base = data["base"]
+            rates = data["rates"]
+            if not isinstance(provider_base, str) or len(provider_base) != 3 or not isinstance(rates, dict):
+                raise ValueError("API вернул некорректную базовую валюту или курсы")
+
+            def quote(currency):
+                value = Decimal(1) if currency == provider_base else Decimal(str(rates[currency]))
+                if not value.is_finite() or value <= 0:
+                    raise ValueError("API вернул некорректный курс")
+                return value
+
+            # Both quotes refer to the same provider base; round only the final cross-rate.
+            return round_rate(quote(target) / quote(source))
         except requests.HTTPError as exc:
             # Never log response bodies, URLs or headers containing credentials.
             status = exc.response.status_code if exc.response is not None else "unknown"
-            logger.error("Не удалось получить курс (HTTP %s)", status)
+            provider_code = None
+            if exc.response is not None:
+                try:
+                    details = exc.response.json()
+                    error = details.get("error") if isinstance(details, dict) else None
+                    code = error.get("code") if isinstance(error, dict) else None
+                    if type(code) is int and 100 <= code <= 9999:
+                        provider_code = code
+                except ValueError:
+                    pass
+            logger.error("Не удалось получить курс (HTTP %s, API code: %s)", status, provider_code)
             return None
-        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        except (requests.RequestException, ValueError, KeyError, TypeError, InvalidOperation) as exc:
             # Do not log request URLs or response bodies: they may contain credentials.
             logger.error("Не удалось получить курс (%s)", type(exc).__name__)
             return None
