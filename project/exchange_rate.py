@@ -56,6 +56,11 @@ class RateBot:
             if data.get("base", self.config.get_base_currency()) != self.config.get_base_currency():
                 raise ValueError("API вернул другую базовую валюту")
             return round_rate(data["rates"][self.config.get_target_currency()])
+        except requests.HTTPError as exc:
+            # Never log response bodies, URLs or headers containing credentials.
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            logger.error("Не удалось получить курс (HTTP %s)", status)
+            return None
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
             # Do not log request URLs or response bodies: they may contain credentials.
             logger.error("Не удалось получить курс (%s)", type(exc).__name__)
